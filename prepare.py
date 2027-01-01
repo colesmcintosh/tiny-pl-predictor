@@ -9,6 +9,11 @@ from pathlib import Path
 REQUIRED_HEADERS = ("Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "FTR")
 
 
+def fail(msg: str) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    return 1
+
+
 def read_rows(path: Path):
     for enc in ("utf-8-sig", "cp1252"):
         try:
@@ -47,16 +52,13 @@ def main() -> int:
         season = f"{year:02d}{year + 1:02d}"
         path = data / f"E0_{season}.csv"
         if not path.is_file():
-            print(
-                f"error: missing {path} (download E0_{season}.csv from football-data.co.uk; see README.md)",
-                file=sys.stderr,
+            return fail(
+                f"missing {path} (download E0_{season}.csv from football-data.co.uk; see README.md)"
             )
-            return 1
         try:
             rows = read_rows(path)
         except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
+            return fail(str(exc))
         for idx, r in enumerate(rows):
             home = clean_team(r.get("HomeTeam") or "")
             away = clean_team(r.get("AwayTeam") or "")
@@ -64,28 +66,27 @@ def main() -> int:
             raw_hg = (r.get("FTHG") or "").strip()
             raw_ag = (r.get("FTAG") or "").strip()
             ftr = (r.get("FTR") or "").strip()
+            if not any((home, away, raw_date, raw_hg, raw_ag, ftr)):
+                continue  # blank row
+            if home and away and raw_date and not raw_hg and not raw_ag and not ftr:
+                continue  # unplayed match
             if not home or not away or not raw_date or not raw_hg or not raw_ag or not ftr:
-                continue  # blank or unplayed match
+                return fail(f"{path} row {idx + 2}: incomplete match row")
             try:
                 date = parse_date(raw_date)
                 hg = int(raw_hg)
                 ag = int(raw_ag)
             except ValueError as exc:
-                print(f"error: {path} row {idx + 2}: {exc}", file=sys.stderr)
-                return 1
+                return fail(f"{path} row {idx + 2}: {exc}")
             if hg < 0 or ag < 0 or ftr not in ("H", "D", "A"):
-                print(
-                    f"error: {path} row {idx + 2}: invalid score/result ({hg}-{ag} {ftr})",
-                    file=sys.stderr,
+                return fail(
+                    f"{path} row {idx + 2}: invalid score/result ({hg}-{ag} {ftr})"
                 )
-                return 1
             expected_ftr = "H" if hg > ag else "D" if hg == ag else "A"
             if ftr != expected_ftr:
-                print(
-                    f"error: {path} row {idx + 2}: FTR={ftr} disagrees with score {hg}-{ag}",
-                    file=sys.stderr,
+                return fail(
+                    f"{path} row {idx + 2}: FTR={ftr} disagrees with score {hg}-{ag}"
                 )
-                return 1
             line = f"{season} {date} {home} {away} {hg} {ag} {ftr}\n"
             matches.append((date, season, idx, line))
 

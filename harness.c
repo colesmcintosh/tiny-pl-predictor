@@ -1,8 +1,9 @@
 /* Driver/harness (does not count toward predictor size).
    Reads chronologically ordered matches from argv[1]; scores matches in train
    (1516..2324), validation (2425), and test (>= 2526). History passed to
-   predict() is all earlier matches in file order (predictor.c itself caps each
-   call to the trailing 9,999 matches and 256 most recent teams).
+   predict() is all earlier matches in file order (predictor.c itself truncates
+   each call to the trailing 9,999 supplied entries and tracks at most 256
+   distinct teams from that window).
    Set CAL=1 to print validation calibration bins.
    Usage:
      ./harness <matches.txt> [preds_out]
@@ -63,9 +64,28 @@ static void normalize_team(const char *src, char *dst, size_t cap) {
     dst[j] = '\0';
 }
 
-static int has_team(const Match *hist, int n, const char *team) {
-    for (int i = 0; i < n; i++) {
-        if (!strcmp(hist[i].home, team) || !strcmp(hist[i].away, team)) return 1;
+/* Matches predictor.c's active window: trailing 9,999 entries and <= 256 teams. */
+static int in_active_window(const Match *hist, int n, const char *team) {
+    if (n > 9999) { hist += n - 9999; n = 9999; }
+    const char *nm[256];
+    int T = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        const char *s[2] = {hist[i].home, hist[i].away};
+        int q[2] = {-1, -1};
+        for (int k = 0; k < 2; k++)
+            for (int t = 0; t < T; t++)
+                if (!strcmp(nm[t], s[k])) q[k] = t;
+        int need = (q[0] < 0) + (q[1] < 0 && strcmp(s[0], s[1]) != 0);
+        if (T + need > 256) continue;
+        for (int k = 0; k < 2; k++) {
+            if (q[k] < 0) {
+                if (k && !strcmp(s[0], s[1])) q[1] = q[0];
+                else { q[k] = T; nm[T++] = s[k]; }
+            }
+        }
+    }
+    for (int t = 0; t < T; t++) {
+        if (!strcmp(nm[t], team)) return 1;
     }
     return 0;
 }
@@ -79,27 +99,26 @@ static void usage(const char *prog) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { usage(argv[0]); return 1; }
-    int predict_mode = (argc >= 3 && !strcmp(argv[2], "--predict"));
-    if (predict_mode) {
-        if (argc != 5) { usage(argv[0]); return 1; }
-    } else if (argc > 3) {
-        usage(argv[0]);
-        return 1;
-    }
+    FILE *f = NULL, *po = NULL;
+    int out_fd = -1, rc = 1;
+    Row *rows = NULL;
+    Match *hist = NULL;
 
-    FILE *f = fopen(argv[1], "r");
-    if (!f) { perror("open"); return 1; }
+    if (argc < 2) { usage(argv[0]); goto cleanup; }
+    int predict_mode = (argc >= 3 && !strcmp(argv[2], "--predict"));
+    if (predict_mode ? argc != 5 : argc > 3) { usage(argv[0]); goto cleanup; }
+
+    f = fopen(argv[1], "r");
+    if (!f) { perror("open"); goto cleanup; }
 
     struct stat st_in;
     int in_fd = fileno(f);
     int have_in_stat = (in_fd >= 0 && fstat(in_fd, &st_in) == 0);
     if (!predict_mode && argc == 3 && !have_in_stat) {
         perror("fstat input");
-        fclose(f); return 1;
+        goto cleanup;
     }
 
-    Row *rows = NULL;
     int N = 0, cap = 0, line_no = 0;
     char prev_date[16] = "";
     char line[512];
@@ -108,7 +127,7 @@ int main(int argc, char **argv) {
         size_t len = strlen(line);
         if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
             fprintf(stderr, "%s:%d: line too long\n", argv[1], line_no);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         char *s = line;
         while (*s && isspace((unsigned char)*s)) s++;
@@ -121,51 +140,46 @@ int main(int argc, char **argv) {
         if (got != 7 || r.hg < 0 || r.ag < 0 ||
             r.res[1] != '\0' || (r.res[0] != 'H' && r.res[0] != 'D' && r.res[0] != 'A')) {
             fprintf(stderr, "%s:%d: malformed match row\n", argv[1], line_no);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         if (!valid_season(r.season)) {
             fprintf(stderr, "%s:%d: invalid season '%s' (expected consecutive YYZZ, e.g. 2425)\n",
                     argv[1], line_no, r.season);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         if (!valid_date(r.date)) {
             fprintf(stderr, "%s:%d: invalid date '%s' (expected valid YYYY-MM-DD)\n",
                     argv[1], line_no, r.date);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         char expected_res = r.hg > r.ag ? 'H' : r.hg == r.ag ? 'D' : 'A';
         if (r.res[0] != expected_res) {
             fprintf(stderr, "%s:%d: result '%c' disagrees with score %d-%d\n",
                     argv[1], line_no, r.res[0], r.hg, r.ag);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         if (prev_date[0] && strcmp(r.date, prev_date) < 0) {
             fprintf(stderr, "%s:%d: out-of-order date '%s' after '%s'\n",
                     argv[1], line_no, r.date, prev_date);
-            free(rows); fclose(f); return 1;
+            goto cleanup;
         }
         strcpy(prev_date, r.date);
 
         if (N == cap) {
             int ncap = cap ? cap * 2 : 1024;
             Row *tmp = realloc(rows, (size_t)ncap * sizeof(*rows));
-            if (!tmp) { fprintf(stderr, "out of memory\n"); free(rows); fclose(f); return 1; }
+            if (!tmp) { fprintf(stderr, "out of memory\n"); goto cleanup; }
             rows = tmp;
             cap = ncap;
         }
         rows[N++] = r;
     }
-    if (ferror(f)) {
-        perror("read");
-        free(rows); fclose(f); return 1;
-    }
-    if (fclose(f) != 0) {
-        perror("close");
-        free(rows); return 1;
-    }
+    if (ferror(f)) { perror("read"); goto cleanup; }
+    if (fclose(f) != 0) { f = NULL; perror("close"); goto cleanup; }
+    f = NULL;
 
-    Match *hist = N ? malloc((size_t)N * sizeof(*hist)) : NULL;
-    if (N && !hist) { fprintf(stderr, "out of memory\n"); free(rows); return 1; }
+    hist = N ? malloc((size_t)N * sizeof(*hist)) : NULL;
+    if (N && !hist) { fprintf(stderr, "out of memory\n"); goto cleanup; }
     for (int i = 0; i < N; i++) {
         hist[i].date = rows[i].date;
         hist[i].home = rows[i].home;
@@ -180,46 +194,47 @@ int main(int argc, char **argv) {
         normalize_team(argv[4], a_team, sizeof(a_team));
         if (!h_team[0] || !a_team[0]) {
             fprintf(stderr, "team names must be non-empty\n");
-            free(hist); free(rows); return 1;
+            goto cleanup;
         }
-        if (!has_team(hist, N, h_team))
-            fprintf(stderr, "note: '%s' not found in history; using league average\n", h_team);
-        if (!has_team(hist, N, a_team))
-            fprintf(stderr, "note: '%s' not found in history; using league average\n", a_team);
+        if (!in_active_window(hist, N, h_team))
+            fprintf(stderr, "note: '%s' not found in active history window; using league average\n", h_team);
+        if (!in_active_window(hist, N, a_team))
+            fprintf(stderr, "note: '%s' not found in active history window; using league average\n", a_team);
         double p[3] = {0, 0, 0};
         predict(hist, N, h_team, a_team, p);
         double sum = p[0] + p[1] + p[2];
         if (!(sum > 0) || !isfinite(sum) || p[0] < 0 || p[1] < 0 || p[2] < 0) {
             fprintf(stderr, "bad probs: %f %f %f\n", p[0], p[1], p[2]);
-            free(hist); free(rows); return 2;
+            rc = 2;
+            goto cleanup;
         }
         for (int k = 0; k < 3; k++) p[k] /= sum;
         printf("%s vs %s: H=%.5f (%.1f%%) D=%.5f (%.1f%%) A=%.5f (%.1f%%)\n",
                h_team, a_team, p[0], p[0] * 100.0, p[1], p[1] * 100.0, p[2], p[2] * 100.0);
-        free(hist); free(rows);
-        return 0;
+        rc = 0;
+        goto cleanup;
     }
 
-    FILE *po = NULL;
     if (argc == 3) {
-        int out_fd = open(argv[2], O_WRONLY | O_CREAT, 0666);
-        if (out_fd < 0) { perror("open preds_out"); free(hist); free(rows); return 1; }
+        out_fd = open(argv[2], O_WRONLY | O_CREAT, 0666);
+        if (out_fd < 0) { perror("open preds_out"); goto cleanup; }
         struct stat st_out;
         if (!have_in_stat || fstat(out_fd, &st_out) != 0) {
             perror("fstat preds_out");
-            close(out_fd); free(hist); free(rows); return 1;
+            goto cleanup;
         }
         if (st_in.st_dev == st_out.st_dev && st_in.st_ino == st_out.st_ino) {
             fprintf(stderr, "error: preds_out '%s' refers to the same file as input '%s'\n",
                     argv[2], argv[1]);
-            close(out_fd); free(hist); free(rows); return 1;
+            goto cleanup;
         }
         if (S_ISREG(st_out.st_mode) && ftruncate(out_fd, 0) != 0) {
             perror("ftruncate preds_out");
-            close(out_fd); free(hist); free(rows); return 1;
+            goto cleanup;
         }
         po = fdopen(out_fd, "w");
-        if (!po) { perror("fdopen preds_out"); close(out_fd); free(hist); free(rows); return 1; }
+        if (!po) { perror("fdopen preds_out"); goto cleanup; }
+        out_fd = -1;
     }
 
     const char *names[3] = {"train", "val", "test"};
@@ -239,9 +254,8 @@ int main(int argc, char **argv) {
             double sum = p[0] + p[1] + p[2];
             if (!(sum > 0) || !isfinite(sum) || p[0] < 0 || p[1] < 0 || p[2] < 0) {
                 fprintf(stderr, "bad probs at %d: %f %f %f\n", i, p[0], p[1], p[2]);
-                if (po) fclose(po);
-                free(hist); free(rows);
-                return 2;
+                rc = 2;
+                goto cleanup;
             }
             for (int k = 0; k < 3; k++) { p[k] /= sum; if (p[k] < 1e-6) p[k] = 1e-6; }
             sum = p[0] + p[1] + p[2];
@@ -256,7 +270,7 @@ int main(int argc, char **argv) {
                               rows[i].season, rows[i].date, rows[i].home, rows[i].away,
                               rows[i].res, p[0], p[1], p[2]) < 0) {
                 perror("write preds_out");
-                fclose(po); free(hist); free(rows); return 1;
+                goto cleanup;
             }
             if (split == 1) {
                 int b = (int)(p[0] * 5);
@@ -278,8 +292,18 @@ int main(int argc, char **argv) {
                meanp[0]/cnt[1], meanp[1]/cnt[1], meanp[2]/cnt[1],
                (double)act[0]/cnt[1], (double)act[1]/cnt[1], (double)act[2]/cnt[1]);
     }
-    if (po && fclose(po) != 0) { perror("close preds_out"); free(hist); free(rows); return 1; }
+    if (po) {
+        int close_err = fclose(po);
+        po = NULL;
+        if (close_err != 0) { perror("close preds_out"); goto cleanup; }
+    }
+    rc = 0;
+
+cleanup:
+    if (f) fclose(f);
+    if (po) fclose(po);
+    if (out_fd >= 0) close(out_fd);
     free(hist);
     free(rows);
-    return 0;
+    return rc;
 }

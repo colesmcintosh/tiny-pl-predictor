@@ -18,6 +18,4 @@ blending Elo with the goal model, penalising returning/promoted teams, home-adva
 temperature/shrinkage toward base rates, match-index decay instead of day decay, promoted-team prior > 1.
 
 Test (550 matches, 2025-26 + 2026-27 to 2026-12-27) was evaluated once after freezing `v09`.
-The root [`predictor.c`](../predictor.c) (2,176 bytes) keeps the `v09` model and adds input/numerical safeguards
-(empty or zero-goal histories, Dixon-Coles `rho` clamping and dynamic Poisson/Skellam tail at extreme rates,
-unsorted/short dates, and team/match capacity bounds) without changing the reported Premier League scores.
+The root [`predictor.c`](../predictor.c) keeps the `v09` model with added input and numerical safeguards (see [`README.md`](../README.md)) and produces the same reported Premier League scores.

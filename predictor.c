@@ -8,14 +8,13 @@ if(!h||n<1){p[0]=p[1]=p[2]=1./3;return;}
 if(n>9999){h+=n-9999;n=9999;}
 const char*nm[256];int T=0,id[9999],ix[2]={-1,-1};double td=-1e30;
 double wt[9999],lg[2]={0},lw=0,r[2][256],nu[256],dn[256],x[2],f[2];
-for(int i=0;i<n;i++)if(h[i].home&&h[i].away&&h[i].hg>=0&&h[i].ag>=0){
-double d=D(h[i].date);if(d>td)td=d;}
 for(int i=n-1;i>=0;i--){const char*s[2]={h[i].home,h[i].away};int q[2]={-1,-1};
 if(!s[0]||!s[1]||h[i].hg<0||h[i].ag<0){id[i]=-1;continue;}
-for(int k=0;k<2;k++){for(int t=0;t<T;t++)if(!strcmp(nm[t],s[k]))q[k]=t;
-if(q[k]<0&&T<256){q[k]=T;nm[T++]=s[k];}}
-if(q[0]<0||q[1]<0){id[i]=-1;continue;}
-id[i]=q[0]*256+q[1];wt[i]=exp((D(h[i].date)-td)*.00462);
+for(int k=0;k<2;k++)for(int t=0;t<T;t++)if(!strcmp(nm[t],s[k]))q[k]=t;
+if(T+(q[0]<0)+(q[1]<0&&strcmp(s[0],s[1])!=0)>256){id[i]=-1;continue;}
+for(int k=0;k<2;k++)if(q[k]<0){q[k]=k&&!strcmp(s[0],s[1])?q[0]:(nm[T]=s[k],T++);}
+id[i]=q[0]*256+q[1];wt[i]=D(h[i].date);if(wt[i]>td)td=wt[i];}
+for(int i=0;i<n;i++)if(id[i]>=0){wt[i]=exp((wt[i]-td)*.00462);
 lg[0]+=wt[i]*h[i].hg;lg[1]+=wt[i]*h[i].ag;lw+=wt[i];}
 if(!(lw>0)){p[0]=p[1]=p[2]=1./3;return;}
 for(int k=0;k<2;k++)lg[k]=lg[k]>0?lg[k]/lw:1;
