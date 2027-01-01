@@ -1,0 +1,26 @@
+{
+ "test_all": {
+  "n": 550,
+  "logloss": 1.0298,
+  "brier": 0.6174,
+  "accuracy": 0.4691
+ },
+ "test_2526": {
+  "n": 380,
+  "logloss": 1.0308,
+  "brier": 0.6186,
+  "accuracy": 0.4711
+ },
+ "test_2627": {
+  "n": 170,
+  "logloss": 1.0276,
+  "brier": 0.6148,
+  "accuracy": 0.4647
+ },
+ "val_2425": {
+  "n": 380,
+  "logloss": 0.9732,
+  "brier": 0.5814,
+  "accuracy": 0.5289
+ }
+}

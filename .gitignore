@@ -1,0 +1,8 @@
+data/
+dev.txt
+all.txt
+all_dec27.txt
+/harness
+preds*.txt
+.DS_Store
+*.dSYM/
