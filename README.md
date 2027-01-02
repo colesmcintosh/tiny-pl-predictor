@@ -1,80 +1,127 @@
 # tiny-pl-predictor
 
-A 2,208-byte C program that predicts Premier League matches from past scores alone (no betting odds). It estimates each team's attack and defense with a time-decayed (150-day half-life), one-pass opponent-adjusted Poisson model, then applies a Dixon-Coles low-score correction (`rho = -0.13`) to `0-0`, `1-0`, `0-1`, and `1-1` outcomes.
+A small C program that predicts Premier League matches from past scores, shots on target, and expected goals (xG). It uses no betting odds. For each match it gives the probability of a home win, a draw, and an away win.
 
-`predict(h, n, home, away, p)` in [`predictor.c`](predictor.c) takes earlier matches in chronological order and writes normalized home win, draw, and away win probabilities. Earlier iterations (including the 1,430-byte `v09.c` that established the model) are in [`versions/`](versions/LOG.md).
+## Quick start
 
-## Build and run
-
-Needs `gcc` (or `cc`) and Python 3. Download the Premier League (E0) CSVs from [football-data.co.uk](https://www.football-data.co.uk/englandm.php) for each season from 2014-15 through 2026-27 (`https://www.football-data.co.uk/mmz4281/<season>/E0.csv`, where `<season>` is `1415`, `1516`, etc.). The data isn't included here.
+You need a C compiler, `make`, and Python 3.8 or later.
 
 ```sh
-mkdir -p data
-for s in 1415 1516 1617 1718 1819 1920 2021 2122 2223 2324 2425 2526 2627; do
-  curl -fsSL "https://www.football-data.co.uk/mmz4281/$s/E0.csv" -o "data/E0_$s.csv"
-done
-python3 prepare.py
-
-gcc -O2 -Wall -o harness harness.c predictor.c -lm
-./harness dev.txt          # train (2015-16..2023-24) and validation (2024-25)
-./harness all.txt          # also scores all available 2025-26 and 2026-27 matches
-CAL=1 ./harness dev.txt    # include validation calibration bins
+make data       # download results and historical xG into data/
+make            # build build/harness
+make eval       # compare the model with baselines, season by season
+make test       # run the test suite (no data needed)
 ```
 
-Because `E0_2627.csv` grows as the 2026-27 season progresses, filter `all.txt` by date to reproduce the exact 550-match test snapshot below:
+Run `make data` again whenever you want the latest results.
+
+### Predict a match
 
 ```sh
-awk '$2 <= "2026-12-27"' all.txt > all_dec27.txt
-./harness all_dec27.txt
+build/harness data/matches.txt --predict Arsenal Liverpool
+build/harness data/matches.txt --predict "Man City" Chelsea 2027-01-10
 ```
 
-### Predict a single matchup
+The optional date tells the model which season the match belongs to. Pass it when predicting the opening round of a new season. Without it, the model assumes the season of the latest match in the file.
 
-```sh
-./harness all.txt --predict Arsenal Liverpool
-./harness all.txt --predict "Man City" Chelsea
+## How it works
+
+The model lives in [`src/predictor.c`](src/predictor.c), with every setting named at the top of the file.
+
+1. **Measure output.** Each team's output in a match is 50% xG, 30% goals scored, and 20% shots on target, with each shot on target counted as 0.32 goals. Matches without xG use an even blend of goals and shots, and matches without either use goals alone.
+2. **Weight by recency.** A match's weight halves every 200 days.
+3. **Rate attack and defense.** Each team gets two ratings, where 1.0 is league average. Attack measures output created. Defense measures output conceded, adjusted for the strength of the opponents' attacks, so lower is better.
+4. **Apply a prior.** Established teams are pulled slightly toward average. Newly promoted teams, meaning those that didn't play in the previous season, start 20% below average in attack and 25% worse in defense, with a prior worth 10 matches.
+5. **Estimate expected goals.** Multiply the league average for home or away teams by one team's attack and the other's defense. The gap between the two teams is then widened by a factor of 1.15 to offset the smoothing from the shot blend.
+6. **Turn goals into outcomes.** A Poisson model gives the probability of every scoreline. A Dixon-Coles correction (`rho = -0.13`) makes 0-0 and 1-1 more likely, and the scorelines are summed into home win, draw, and away win.
+
+The C interface in [`src/predictor.h`](src/predictor.h) separates fitting from prediction, so one fit can serve many matches:
+
+```c
+Model *model = model_fit(history, n, "2027-01-10");
+double probs[3];
+model_predict(model, "Man_City", "Chelsea", probs);
+model_free(model);
 ```
 
-Prepared files use underscores for spaces (`Man_City`, `Nott'm_Forest`); `--predict` accepts either spaces or underscores. Teams absent from the active history window fall back to league-average attack and defense (with a note on `stderr`).
+## Results
 
-### Score other versions and run tests
+Each match is predicted using only matches played on earlier days. Lower is better for log loss and Brier score.
 
-- `./score.sh versions/v01.c dev.txt` compiles and scores any predictor file and prints its size in bytes.
-- `python3 tests/test_predictor.py` runs the standalone regression test suite in fresh temporary directories (no network or CSV download required).
-
-### Input format and limits
-
-Prepared files have one whitespace-separated match per line (`result` is `H`, `D`, or `A`, and `season` is consecutive `YYZZ`):
-
-```text
-season YYYY-MM-DD home away home_goals away_goals result
-```
-
-- **Splits**: `2014-15` is warm-up history only; training covers `2015-16` through `2023-24` (3,420 matches), and validation is `2024-25` (380 matches).
-- **Fixed predictor limits**: `predictor.c` does not use unbounded history. Each `predict()` call truncates `h` to **at most the trailing 9,999 supplied entries** (before filtering invalid entries such as negative scores or `NULL` pointers) and tracks **at most 256 distinct teams** scanned backwards from that tail (skipping matches that would exceed 256 teams).
-- **Fallbacks**: Empty/all-invalid histories return uniform `[1/3, 1/3, 1/3]`; zero-goal histories fall back to a 1-goal league scale prior; extreme expected-goal rates clamp Dixon-Coles `rho` to `-1 / max(x_h, x_a)` and expand the Poisson grid (using a continuity-corrected normal/Skellam approximation above 100 expected goals).
-- **Harness validation**: `harness.c` enforces valid `YYZZ` seasons, calendar `YYYY-MM-DD` dates, non-decreasing date order, score/`result` agreement, and refuses to overwrite the input file if `preds_out` aliases it.
-
-## Results and benchmarks
-
-Evaluated on 550 held-out matches from 2025-26 (380 matches) and 2026-27 through Dec 27, 2026 (170 matches). Lower is better for log loss and Brier score; higher is better for accuracy. Bookmaker odds are only used as a benchmark.
+**Test set:** 550 matches from August 2025 through December 27, 2026.
 
 | Predictor | Log loss | Brier | Accuracy |
 |---|---:|---:|---:|
-| Bookmaker avg closing odds | 1.0177 | 0.6114 | 49.1% |
-| Tiny C program | 1.0298 | 0.6174 | 46.9% |
-| Elo | 1.0488 | 0.6336 | 48.0% |
-| Jev 1.16 decision model (OpenRouter) | 1.0595 | 0.6405 | 45.8% |
-| Base rates | 1.0860 | 0.6571 | 42.5% |
+| Bookmaker closing odds | 1.0177 | 0.6114 | 49.1% |
+| Without xG (`v12`) | 1.0212 | 0.6137 | 48.0% |
+| **This model** | **1.0213** | **0.6139** | **50.0%** |
+| Scores only (`v11`) | 1.0299 | 0.6176 | 47.3% |
+| Elo (`v02`) | 1.0415 | 0.6286 | 47.8% |
+| Base rates | 1.0858 | 0.6570 | 42.5% |
 
-Per-split scores (`val_2425`, `test_2526`, `test_2627`, `test_all`) are in [`results.json`](results.json).
+**Development set:** 3,800 matches from 2015-16 through 2024-25.
 
-### Benchmark details
+| Predictor | Log loss | Brier | Accuracy |
+|---|---:|---:|---:|
+| Bookmaker closing odds | 0.9506 | 0.5623 | 55.5% |
+| **This model** | **0.9612** | **0.5698** | **54.9%** |
+| Without xG (`v12`) | 0.9635 | 0.5712 | 54.5% |
+| Elo (`v02`) | 0.9716 | 0.5764 | 53.9% |
+| Scores only (`v11`) | 0.9738 | 0.5778 | 54.0% |
+| Base rates | 1.0647 | 0.6440 | 44.5% |
 
-- **Metrics**: Multi-class log loss ($-\frac{1}{N}\sum \ln p_{i,y_i}$, clipped at $10^{-6}$ and renormalized in `harness.c`), multi-class Brier score ($\frac{1}{N}\sum \sum_k (p_{i,k} - \mathbf{1}[y_i = k])^2 \in [0, 2]$), and argmax accuracy. Uniform 3-way guessing scores `1.0986` log loss and `0.6667` Brier.
-- **Evaluation protocol**: Model and hyperparameters were chosen on `dev.txt` (`1516..2324` train, `2425` validation); the 550-match test split was scored once after freezing the model. For each match `i`, `harness.c` passes `hist[0..i-1]` in date-sorted file order (preserving CSV order within the same day).
-- **Baselines**:
-  - **Bookmaker avg closing odds**: Reproducible from the downloaded CSVs using market-average closing decimal odds (`AvgCH`, `AvgCD`, `AvgCA`), converted via $1/\text{odds}$ and normalized across `H`/`D`/`A` to remove the overround.
-  - **Base rates**: Constant historical `H`/`D`/`A` frequencies from `2014-15` through `2023-24` (`44.9% / 23.3% / 31.7%`, scoring `1.0860` log loss, `0.6571` Brier, `42.5%` accuracy on the 550 test matches).
-  - **Elo** and **Jev 1.16 decision model (OpenRouter)**: External reference baselines evaluated on the same 550-match split (not implemented in this repo; for in-repo Elo models, [`versions/v01.c`](versions/v01.c) and [`versions/v02.c`](versions/v02.c) score `1.0381` and `1.0415` log loss on the same 550 matches).
-- **Validation vs. test**: Observed log loss was lower on validation (`2024-25`, `n=380`: C model `0.9732`, closing odds `0.9667`) than on the test split (`n=550`: C model `1.0298`, closing odds `1.0177`), so comparing against closing odds on the same window is more informative than comparing raw scores across seasons.
+Compared with the scores-only `v11`, log loss improves by 0.0126 ± 0.0023 on the development set and 0.0086 ± 0.0085 on the test set (± one standard error). That closes more than half of the gap to the bookmakers on the development set. The test set alone is too small to confirm the gain.
+
+Adding xG accounts for a small part of that. Across all 4,350 matches it improves log loss by 0.0020 ± 0.0009 and accuracy by about half a point. On the test set log loss is unchanged, so the two-point jump in accuracy there is likely mostly luck.
+
+Per-season numbers are in [`results.json`](results.json). Regenerate it with `make snapshot`, or check that it still reproduces with `make bench`.
+
+### Evaluation details
+
+- **Protocol:** Settings were chosen on the development set. The test set was checked afterward, and it informed one decision: keeping the Dixon-Coles correction at its old strength, because weakening it hurt on recent seasons. Treat the test numbers as slightly optimistic.
+- **Metrics:** Multi-class log loss and Brier score (range 0 to 2). Uniform guessing scores 1.0986 and 0.6667.
+- **Bookmakers:** Decimal odds converted to probabilities and normalized to remove the margin. Market-average closing odds are used from 2019-20 onward, and Pinnacle closing odds before that.
+- **Base rates:** Fixed home, draw, and away frequencies from 2014-15 through 2024-25.
+- **Previous model:** Its scores differ slightly from earlier reports (1.0299 against 1.0298 on the test set) because same-day results are no longer used.
+
+## Project layout
+
+```text
+src/predictor.h        C interface
+src/predictor.c        the model
+src/harness.c          command-line backtester and predictor
+scripts/prepare.py     downloads and converts data; defines the season splits
+scripts/xg.py          downloads historical xG from public archives
+scripts/evaluate.py    compares the model with baselines
+tests/                 unit and benchmark tests
+versions/              archived predictors and their development log
+```
+
+To try a variant, copy `src/predictor.c`, edit it, and compare:
+
+```sh
+python3 scripts/evaluate.py --compare my_variant.c versions/v05.c
+```
+
+Versions `v01` to `v11` use the original scores-only interface and run through [`versions/legacy.c`](versions/legacy.c).
+
+### Data sources
+
+Results, shots, and odds come from [football-data.co.uk](https://www.football-data.co.uk/englandm.php), which also provides xG from 2026-27 onward. `make data` fetches earlier xG once from pinned commits of two GitHub archives and caches it in `data/xg.csv`:
+
+- 2014-15 to 2020-21: Understat shots from [douglasbc/scraping-understat-dataset](https://github.com/douglasbc/scraping-understat-dataset)
+- 2021-22 to 2022-23: Understat team logs from [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League)
+- 2023-24 to 2025-26: Opta player xG from the same repository
+
+If that download fails, the model falls back to goals and shots for those seasons.
+
+### Input format
+
+`data/matches.txt` has one match per line in date order, with underscores in place of spaces in team names. Shots on target are optional, and xG can follow them.
+
+```text
+season date home away home_goals away_goals result [home_shots away_shots [home_xg away_xg]]
+2627 2026-12-30 Aston_Villa Liverpool 2 5 A 7 10 2.230 3.390
+```
+
+`build/harness data/matches.txt [predictions.txt]` prints scores for each season after the first and can save every prediction.

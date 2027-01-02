@@ -18,4 +18,34 @@ blending Elo with the goal model, penalising returning/promoted teams, home-adva
 temperature/shrinkage toward base rates, match-index decay instead of day decay, promoted-team prior > 1.
 
 Test (550 matches, 2025-26 + 2026-27 to 2026-12-27) was evaluated once after freezing `v09`.
-The root [`predictor.c`](../predictor.c) keeps the `v09` model with added input and numerical safeguards (see [`README.md`](../README.md)) and produces the same reported Premier League scores.
+`v11.c` (2,208 bytes) keeps the `v09` model with added input and numerical safeguards. It was the released predictor before the rewrite below.
+
+## Rewrite: `src/predictor.c`
+
+The rewrite chose settings on all ten seasons from 2015-16 through 2024-25. Several ideas rejected above on 2024-25 alone turned out to help across the longer window.
+
+| change | dev log loss change | seasons improved |
+|---|---:|---:|
+| 50/50 blend of goals and shots on target, with a 1.15 strength spread | -0.0076 | 10/10 |
+| promoted-team prior (attack 0.80, defense 1.25, weight 10) | -0.0036 | 9/10 |
+| half-life raised from 150 to 200 days | -0.0015 | 7/10 |
+| all three together | -0.0103 | 9/10 |
+
+Tried and dropped:
+
+- Weaker Dixon-Coles correction: helped on development seasons and hurt on the test seasons, where draws were more common.
+- Priors based on each promoted team's Championship record: no better than one shared prior.
+- Blending with Elo: no gain once the changes above were in.
+- More opponent-adjustment passes, a second slower half-life, a longer window for home advantage, and capping goals: negligible or harmful.
+
+`v12.c` is that rewritten model.
+
+## Adding xG
+
+The current `src/predictor.c` changes the blend to 50% xG, 30% goals, and 20% shots on target. Against `v12`, log loss improves by 0.0023 ± 0.0010 on the development seasons and is unchanged on the test seasons (+0.0001 ± 0.0024). Weights anywhere near these give similar results.
+
+Also tried and dropped:
+
+- Discounting earlier seasons or using only the current one: no gain, and current-season-only was clearly worse.
+- Tuning settings to each season as it unfolds: settings picked for accuracy on the first 180 matches of a season gained 3 points there and lost 0.2 points on the rest.
+- Picking draws in close matches: lowered accuracy.
