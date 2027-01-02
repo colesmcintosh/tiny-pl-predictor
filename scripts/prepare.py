@@ -10,6 +10,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import xg
+
 # Seasons are named by the year they start in. All split settings live here.
 FIRST_SEASON = 2014  # warm-up history only
 DEV_START = 2015  # seasons used to choose the model
@@ -95,9 +97,18 @@ def clean_team(raw):
     return "_".join(raw.split())
 
 
+def parse_xg(row):
+    try:
+        values = (float(row["HxG"]), float(row["AxG"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return values if all(0 <= v < 100 for v in values) else None
+
+
 def load_matches(data_dir):
     """Return finished matches in chronological order, each with its raw CSV row."""
     matches = []
+    archived_xg = xg.load(data_dir)
     for year in available_seasons(data_dir):
         path = csv_path(data_dir, year)
         for line_no, row in enumerate(read_rows(path), start=2):
@@ -116,15 +127,17 @@ def load_matches(data_dir):
             if result != ("H" if hg > ag else "D" if hg == ag else "A"):
                 raise ValueError(f"{where}: FTR={result} disagrees with score {hg}-{ag}")
             shots = [(row.get(k) or "").strip() for k in ("HST", "AST")]
+            home, away = clean_team(home), clean_team(away)
             matches.append({
                 "year": year,
                 "season": season_code(year),
                 "date": date,
-                "home": clean_team(home),
-                "away": clean_team(away),
+                "home": home,
+                "away": away,
                 "goals": (hg, ag),
                 "result": result,
                 "shots": tuple(map(int, shots)) if all(s.isdigit() for s in shots) else None,
+                "xg": parse_xg(row) or archived_xg.get((season_code(year), home, away)),
                 "raw": row,
             })
     matches.sort(key=lambda m: m["date"])  # stable, so CSV order holds within a day
@@ -133,7 +146,9 @@ def load_matches(data_dir):
 
 def format_match(m):
     fields = [m["season"], m["date"], m["home"], m["away"], *m["goals"], m["result"]]
-    fields += m["shots"] or ()
+    if m["shots"]:
+        fields += m["shots"]
+        fields += [f"{v:.3f}" for v in m.get("xg") or ()]
     return " ".join(map(str, fields)) + "\n"
 
 
@@ -150,12 +165,15 @@ def main():
     try:
         if args.download:
             download(args.data)
+            xg.download(args.data, load_matches(args.data))
         matches = load_matches(args.data)
         write_matches(matches, args.out)
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"wrote {len(matches)} matches through {matches[-1]['date'] if matches else '-'} to {args.out}")
+    with_xg = sum(1 for m in matches if m["xg"] and m["shots"])
+    print(f"wrote {len(matches)} matches ({with_xg} with xG) through "
+          f"{matches[-1]['date'] if matches else '-'} to {args.out}")
     return 0
 
 

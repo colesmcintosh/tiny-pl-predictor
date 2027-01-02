@@ -14,9 +14,11 @@
 
 /* Model settings, chosen on the 2015-16 through 2024-25 seasons. */
 #define HALF_LIFE_DAYS 200.0
-#define SHOT_WEIGHT 0.5          /* share of a team's output taken from shots on target */
 #define GOALS_PER_SHOT 0.32      /* converts shots on target to a goals scale */
-#define STRENGTH_SPREAD 1.15     /* widens the gap between teams to offset the shot blend */
+#define SHOT_WEIGHT 0.5          /* share of output from shots when xG is missing */
+#define XG_WEIGHT 0.5            /* shares of output when xG is available; */
+#define XG_SHOT_WEIGHT 0.2       /* the rest comes from actual goals */
+#define STRENGTH_SPREAD 1.15     /* widens the gap between teams to offset the blending */
 #define PRIOR_WEIGHT 1.0         /* in matches */
 #define PROMOTED_PRIOR_WEIGHT 10.0
 #define PROMOTED_ATTACK 0.80
@@ -51,7 +53,7 @@ typedef struct {
     int season;
     int has_shots;
     double weight;
-    double goals[2]; /* goals blended with shots on target */
+    double goals[2]; /* goals blended with shots on target and xG */
 } Sample;
 
 /* ---------- dates ---------- */
@@ -118,9 +120,19 @@ static int has_shots(const Match *m) {
     return m->has_shots && m->home_shots >= 0 && m->away_shots >= 0;
 }
 
-static double blended_goals(const Match *m, int goals, int shots) {
+/* xG is only used alongside shots on target. */
+static int has_xg(const Match *m) {
+    return has_shots(m) && m->has_xg && isfinite(m->home_xg) && isfinite(m->away_xg) &&
+           m->home_xg >= 0 && m->away_xg >= 0;
+}
+
+/* Mix actual goals with measures of the chances a team created. */
+static double blended_goals(const Match *m, int goals, int shots, double xg) {
     if (!has_shots(m)) return goals;
-    return (1 - SHOT_WEIGHT) * goals + SHOT_WEIGHT * GOALS_PER_SHOT * shots;
+    double from_shots = GOALS_PER_SHOT * shots;
+    if (!has_xg(m)) return (1 - SHOT_WEIGHT) * goals + SHOT_WEIGHT * from_shots;
+    double goal_weight = 1 - XG_WEIGHT - XG_SHOT_WEIGHT;
+    return goal_weight * goals + XG_SHOT_WEIGHT * from_shots + XG_WEIGHT * xg;
 }
 
 /* Teams absent from last season are newly promoted and start below average. */
@@ -191,8 +203,8 @@ Model *model_fit(const Match *history, int n, const char *as_of) {
         Sample *s = &samples[count++];
         s->team[0] = team_index(model, m->home);
         s->team[1] = team_index(model, m->away);
-        s->goals[0] = blended_goals(m, m->home_goals, m->home_shots);
-        s->goals[1] = blended_goals(m, m->away_goals, m->away_shots);
+        s->goals[0] = blended_goals(m, m->home_goals, m->home_shots, m->home_xg);
+        s->goals[1] = blended_goals(m, m->away_goals, m->away_shots, m->away_xg);
         s->has_shots = has_shots(m);
         s->season = NO_SEASON;
         s->day = 0;

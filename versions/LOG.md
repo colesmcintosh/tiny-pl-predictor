@@ -37,3 +37,15 @@ Tried and dropped:
 - Priors based on each promoted team's Championship record: no better than one shared prior.
 - Blending with Elo: no gain once the changes above were in.
 - More opponent-adjustment passes, a second slower half-life, a longer window for home advantage, and capping goals: negligible or harmful.
+
+`v12.c` is that rewritten model.
+
+## Adding xG
+
+The current `src/predictor.c` changes the blend to 50% xG, 30% goals, and 20% shots on target. Against `v12`, log loss improves by 0.0023 ± 0.0010 on the development seasons and is unchanged on the test seasons (+0.0001 ± 0.0024). Weights anywhere near these give similar results.
+
+Also tried and dropped:
+
+- Discounting earlier seasons or using only the current one: no gain, and current-season-only was clearly worse.
+- Tuning settings to each season as it unfolds: settings picked for accuracy on the first 180 matches of a season gained 3 points there and lost 0.2 points on the rest.
+- Picking draws in close matches: lowered accuracy.

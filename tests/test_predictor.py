@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import evaluate  # noqa: E402
 import prepare  # noqa: E402
+import xg  # noqa: E402
 
 CC = [os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
       "-I", str(ROOT / "src")]
@@ -101,6 +102,15 @@ class ModelTests(TempDirCase):
         self.assertAlmostEqual(even[0], even[2])
         self.assertGreater(dominant[0], even[0] + 0.1)
 
+    def test_xg_shifts_ratings(self):
+        def history(home, away):
+            return [f"m 2025-09-{d:02d} {h} {a} 1 1 4 4 {x}" for d in range(1, 11)
+                    for h, a, x in (("A", "B", home), ("B", "A", away))]
+        even = self.predict(history("1.2 1.2", "1.2 1.2"), "A", "B")
+        dominant = self.predict(history("2.5 0.3", "0.3 2.5"), "A", "B")
+        self.assertAlmostEqual(even[0], even[2])
+        self.assertGreater(dominant[0], even[0] + 0.1)
+
     def test_promoted_teams_start_below_average(self):
         history = league(2024, "ABCD")
         # Before the new season starts, an unseen team gets the promoted prior.
@@ -139,7 +149,7 @@ class ModelTests(TempDirCase):
 
 class HarnessTests(TempDirCase):
     SAMPLE = ("2324 2024-05-01 Man_City Arsenal 2 1 H 6 3\n"
-              "2425 2024-08-17 Arsenal Man_City 1 1 D 4 4\n"
+              "2425 2024-08-17 Arsenal Man_City 1 1 D 4 4 1.25 0.8\n"
               "2425 2024-08-17 Chelsea Spurs 0 2 A\n")
 
     @classmethod
@@ -183,7 +193,9 @@ class HarnessTests(TempDirCase):
         good = "2425 2024-08-17 A B 2 1 H"
         bad = [good.replace("2425", s) for s in ("abcd", "2426", "242")]
         bad += [good.replace("2024-08-17", d) for d in ("2024-13-01", "2025-02-29", "17/08/2024")]
-        bad += [good.replace("2 1 H", s) for s in ("2 1 A", "-1 1 A", "2 1 X", "2 1", "2 1 H 5", "2 1 H 5 x")]
+        scores = ("2 1 A", "-1 1 A", "2 1 X", "2 1", "2 1 H 5", "2 1 H 5 x",
+                  "2 1 H 5 3 1.0", "2 1 H 5 3 1.0 -1", "2 1 H 5 3 . .")
+        bad += [good.replace("2 1 H", s) for s in scores]
         bad += [good + "\n" + good.replace("17", "10"), good.replace("A B", "A" * 600 + " B")]
         for text in bad:
             with self.subTest(text=text[:40]):
@@ -233,6 +245,22 @@ class ScriptTests(TempDirCase):
         with self.assertRaises(ValueError):
             prepare.load_matches(self.data_dir("empty", {}))
 
+    def test_xg_from_csv_and_archive(self):
+        y = prepare.FIRST_SEASON
+        data = self.data_dir("xg", {y: "Date,HomeTeam,AwayTeam,FTHG,FTAG,FTR,HST,AST,HxG,AxG\n"
+                                       f"10/08/{y},A,B,1,0,H,5,3,1.5,0.4\n"
+                                       f"17/08/{y},B,A,0,0,D,2,2,,\n"})
+        xg.xg_path(data).write_text("season,home,away,home_xg,away_xg\n1415,B,A,0.7,0.9\n1415,A,B,9,9\n")
+        lines = [prepare.format_match(m) for m in prepare.load_matches(data)]
+        self.assertTrue(lines[0].endswith("H 5 3 1.500 0.400\n"))
+        self.assertTrue(lines[1].endswith("D 2 2 0.700 0.900\n"))
+
+    def test_xg_archive_requires_matching_score(self):
+        matches = [{"season": "1415", "home": "A", "away": "B", "goals": (1, 0)},
+                   {"season": "1415", "home": "B", "away": "A", "goals": (2, 2)}]
+        found = {("A", "B"): [(1, 0), [1.0, 0.5]], ("B", "A"): [(0, 0), [1.0, 1.0]]}
+        self.assertEqual(xg.match_season(matches, found), [("1415", "A", "B", "1.000", "0.500")])
+
     def test_metrics(self):
         m = evaluate.metrics([(0.5, 0.25, 0.25)], [0])
         self.assertEqual(m, {"n": 1, "logloss": 0.6931, "brier": 0.375, "accuracy": 1.0})
@@ -254,6 +282,8 @@ class ScriptTests(TempDirCase):
 class BenchmarkTests(unittest.TestCase):
     def test_reproduces_results_json(self):
         expected = json.loads((ROOT / "results.json").read_text())
+        self.assertTrue(xg.xg_path(os.environ["TINY_PL_DATA_DIR"]).is_file(),
+                        "historical xG is missing; run `make data`")
         matches = [m for m in prepare.load_matches(os.environ["TINY_PL_DATA_DIR"])
                    if m["date"] <= expected["through"]]
         actual = evaluate.evaluate(matches, {"model": evaluate.MODEL, **evaluate.BASELINES})

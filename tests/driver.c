@@ -1,6 +1,6 @@
 /*
  * Test driver for the C API. Reads commands from stdin:
- *   m <date> <home> <away> <hg> <ag> [<hs> <as>]   add a match
+ *   m <date> <home> <away> <hg> <ag> [<hs> <as> [<hxg> <axg>]]   add a match
  *   p <home> <away> [<as_of>]                       fit and print probabilities
  * The token NULL stands for a null pointer.
  */
@@ -25,9 +25,9 @@ int main(void) {
     int n = 0, n_owned = 0;
     char line[256];
     while (fgets(line, sizeof line, stdin)) {
-        char *f[9] = {0};
+        char *f[11] = {0};
         int k = 0;
-        for (char *t = strtok(line, " \n"); t && k < 9; t = strtok(NULL, " \n")) f[k++] = t;
+        for (char *t = strtok(line, " \n"); t && k < 11; t = strtok(NULL, " \n")) f[k++] = t;
         if (k == 0) continue;
         if (f[0][0] == 'm' && n < MAX_MATCHES) {
             Match m = {0};
@@ -36,10 +36,15 @@ int main(void) {
             m.away = owned[n_owned++] = field(f[3]);
             m.home_goals = atoi(f[4]);
             m.away_goals = atoi(f[5]);
-            if (k == 8) {
+            if (k >= 8) {
                 m.has_shots = 1;
                 m.home_shots = atoi(f[6]);
                 m.away_shots = atoi(f[7]);
+            }
+            if (k == 10) {
+                m.has_xg = 1;
+                m.home_xg = atof(f[8]);
+                m.away_xg = atof(f[9]);
             }
             history[n++] = m;
         } else if (f[0][0] == 'p') {

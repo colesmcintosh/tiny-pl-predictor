@@ -13,7 +13,8 @@ build/harness: src/harness.c src/predictor.c src/predictor.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ src/harness.c src/predictor.c -lm
 
-# Download missing seasons, refresh the current one, and prepare the input file.
+# Download missing seasons and historical xG, refresh the current season,
+# and prepare the input file.
 data:
 	$(PYTHON) scripts/prepare.py --download --data $(DATA) --out $(MATCHES)
 

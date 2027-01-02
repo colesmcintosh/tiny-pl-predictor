@@ -11,6 +11,9 @@ typedef struct {
     int has_shots; /* nonzero if the shots-on-target fields are filled in */
     int home_shots;
     int away_shots;
+    int has_xg; /* nonzero if expected goals are filled in; requires has_shots */
+    double home_xg;
+    double away_xg;
 } Match;
 
 enum { HOME_WIN, DRAW, AWAY_WIN };

@@ -24,7 +24,8 @@
 
 typedef struct {
     char season[8], date[16], home[NAME_LEN], away[NAME_LEN];
-    int goals[2], shots[2], has_shots;
+    int goals[2], shots[2], has_shots, has_xg;
+    double xg[2];
     int outcome;
 } Row;
 
@@ -58,6 +59,14 @@ static int parse_count(const char *s, int *out) {
     return 1;
 }
 
+static int parse_xg(const char *s, double *out) {
+    size_t len = strlen(s);
+    if (len == 0 || len > 10 || strspn(s, "0123456789.") != len) return 0;
+    char *end;
+    *out = strtod(s, &end);
+    return *end == '\0' && *out < 100;
+}
+
 static int copy_field(char *dst, const char *src, size_t cap) {
     if (strlen(src) >= cap) return 0;
     strcpy(dst, src);
@@ -66,13 +75,13 @@ static int copy_field(char *dst, const char *src, size_t cap) {
 
 /* Returns an error message, or NULL on success. */
 static const char *parse_row(char *line, Row *r) {
-    char *f[10];
+    char *f[12];
     int n = 0;
     for (char *tok = strtok(line, " \t\r\n"); tok; tok = strtok(NULL, " \t\r\n")) {
-        if (n == 10) break;
+        if (n == 12) break;
         f[n++] = tok;
     }
-    if (n != 7 && n != 9) return "expected 7 or 9 fields";
+    if (n != 7 && n != 9 && n != 11) return "expected 7, 9 or 11 fields";
     if (!valid_season(f[0])) return "invalid season (expected YYZZ, e.g. 2425)";
     if (!valid_date(f[1])) return "invalid date (expected YYYY-MM-DD)";
     strcpy(r->season, f[0]);
@@ -83,10 +92,14 @@ static const char *parse_row(char *line, Row *r) {
         return "invalid score";
     r->outcome = r->goals[0] > r->goals[1] ? HOME_WIN : r->goals[0] == r->goals[1] ? DRAW : AWAY_WIN;
     if (strlen(f[6]) != 1 || f[6][0] != OUTCOME[r->outcome]) return "result disagrees with score";
-    r->has_shots = n == 9;
+    r->has_shots = n >= 9;
     r->shots[0] = r->shots[1] = 0;
     if (r->has_shots && (!parse_count(f[7], &r->shots[0]) || !parse_count(f[8], &r->shots[1])))
         return "invalid shots on target";
+    r->has_xg = n == 11;
+    r->xg[0] = r->xg[1] = 0;
+    if (r->has_xg && (!parse_xg(f[9], &r->xg[0]) || !parse_xg(f[10], &r->xg[1])))
+        return "invalid expected goals";
     return NULL;
 }
 
@@ -319,7 +332,8 @@ int main(int argc, char **argv) {
         for (int i = 0; i < n; i++) {
             const Row *r = &rows[i];
             history[i] = (Match){r->date, r->home, r->away, r->goals[0], r->goals[1],
-                                 r->has_shots, r->shots[0], r->shots[1]};
+                                 r->has_shots, r->shots[0], r->shots[1],
+                                 r->has_xg, r->xg[0], r->xg[1]};
         }
         if (predict_mode) {
             rc = run_predict(history, n, argv[3], argv[4], argc == 6 ? argv[5] : NULL);

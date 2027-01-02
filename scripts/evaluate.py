@@ -19,7 +19,7 @@ from prepare import DEV_START, TEST_START, load_matches, season_code, write_matc
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = "src/predictor.c"
-BASELINES = {"previous": "versions/v11.c", "elo": "versions/v02.c"}
+BASELINES = {"no_xg": "versions/v12.c", "v11": "versions/v11.c", "elo": "versions/v02.c"}
 OUTCOMES = "HDA"
 # Market-average closing odds, then Pinnacle closing, then pre-match averages.
 ODDS_COLUMNS = ("AvgC", "PSC", "BbAv", "Avg")
@@ -91,6 +91,8 @@ def paired_diff(a, b, outcomes):
 
 
 def evaluate(matches, sources):
+    if matches and not any(m.get("xg") for m in matches if m["year"] < TEST_START):
+        print("note: no historical xG found; run `make data` to fetch it", file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="tiny_pl_eval_") as work:
         matches_file = Path(work) / "matches.txt"
         write_matches(matches, matches_file)
