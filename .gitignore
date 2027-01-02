@@ -1,8 +1,5 @@
 data/
-dev.txt
-all.txt
-all_dec27.txt
-/harness
-preds*.txt
+build/
+__pycache__/
 .DS_Store
 *.dSYM/
